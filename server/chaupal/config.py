@@ -27,8 +27,6 @@ class Settings:
     max_limit: int = 500
     # Events dated further than this in the future are refused.
     max_future_seconds: int = 15 * 60
-    scheduled_max_horizon_seconds: int = 30 * 24 * 60 * 60
-    scheduled_max_pending_per_author: int = 20
     transparency_backdate_threshold_seconds: int = 300
     transparency_checkpoint_seconds: int = 60
     transparency_checkpoint_entries: int = 100
@@ -54,16 +52,6 @@ class Settings:
             max_limit=int(os.environ.get("CHAUPAL_MAX_LIMIT", cls.max_limit)),
             max_future_seconds=int(
                 os.environ.get("CHAUPAL_MAX_FUTURE_SECONDS", cls.max_future_seconds)
-            ),
-            scheduled_max_horizon_seconds=int(
-                os.environ.get(
-                    "CHAUPAL_SCHEDULED_MAX_HORIZON_SECONDS", cls.scheduled_max_horizon_seconds
-                )
-            ),
-            scheduled_max_pending_per_author=int(
-                os.environ.get(
-                    "CHAUPAL_SCHEDULED_MAX_PENDING", cls.scheduled_max_pending_per_author
-                )
             ),
             transparency_backdate_threshold_seconds=int(
                 os.getenv(

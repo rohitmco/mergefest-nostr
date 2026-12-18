@@ -10,7 +10,6 @@ import {
 } from "../lib/events";
 import { hashtagTags } from "../lib/hashtags";
 import { replyTags } from "../lib/threads";
-import { schedulePost, type ScheduledPost } from "../lib/scheduled";
 
 type Props = {
   relay: Relay;
@@ -21,8 +20,6 @@ type Props = {
   canCreateEvents?: boolean;
   editingEvent?: CalendarEvent | null;
   onCancelEdit?: () => void;
-  editingScheduled?: ScheduledPost | null;
-  onScheduleSaved?: () => void;
 };
 
 const MANAGED_EVENT_TAGS = new Set([
@@ -87,12 +84,10 @@ export function Composer({
   canCreateEvents = false,
   editingEvent = null,
   onCancelEdit,
-  editingScheduled = null,
-  onScheduleSaved,
 }: Props) {
   const initial = initialEventFields(editingEvent);
   const [mode, setMode] = useState<"post" | "event">(initial.mode);
-  const [text, setText] = useState(() => editingScheduled?.event.content ?? "");
+  const [text, setText] = useState("");
 
   // Event fields (NIP-52)
   const [eventKind, setEventKind] = useState<CalendarKind>(initial.eventKind);
@@ -106,21 +101,6 @@ export function Composer({
 
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
-  const localDateTime = (date: Date) => {
-    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
-    return local.toISOString().slice(0, 16);
-  };
-  const defaultScheduledTime = () => {
-    const now = new Date();
-    now.setMinutes(Math.ceil((now.getMinutes() + 1) / 5) * 5, 0, 0);
-    return localDateTime(now);
-  };
-  const [scheduledAt, setScheduledAt] = useState(() =>
-    editingScheduled ? localDateTime(new Date(editingScheduled.publish_at * 1000)) : "",
-  );
-  const [scheduleEnabled, setScheduleEnabled] = useState(Boolean(editingScheduled));
-  const [scheduleError, setScheduleError] = useState("");
-  const [scheduleAttempt, setScheduleAttempt] = useState<Event | null>(null);
 
   function resetEventForm() {
     setTitle("");
@@ -149,24 +129,6 @@ export function Composer({
         },
         secretKey,
       );
-      if (scheduleEnabled && !reply) {
-        const publishAt = Math.floor(new Date(scheduledAt).getTime() / 1000);
-        if (!Number.isFinite(publishAt) || publishAt <= Math.floor(Date.now() / 1000)) {
-          setScheduleError("Choose a date and time in the future.");
-          setSending(false);
-          return;
-        }
-        setScheduleError("");
-        const signedEvent = scheduleAttempt ?? event;
-        setScheduleAttempt(signedEvent);
-        await schedulePost(signedEvent, publishAt, secretKey, editingScheduled?.id);
-        setScheduleAttempt(null);
-        setText("");
-        setScheduledAt("");
-        setScheduleEnabled(false);
-        onScheduleSaved?.();
-        return;
-      }
       await relay.publish(event);
       setText("");
       reply?.close();
@@ -301,67 +263,12 @@ export function Composer({
             value={text}
             onChange={(e) => {
               setText(e.target.value);
-              setScheduleAttempt(null);
             }}
             placeholder={reply ? "Write a reply…" : "What's happening on campus?"}
             aria-label={reply ? "New reply" : "New post"}
             readOnly={sending}
             rows={3}
           />
-          {!reply && (
-            <section className="schedule-picker" aria-label="Schedule publication">
-              <div className="schedule-picker-heading">
-                <div>
-                  <strong>
-                    {editingScheduled ? "Edit scheduled publication" : "Schedule publication"}
-                  </strong>
-                  <small>Choose when your post should go live</small>
-                </div>
-                <label className="schedule-toggle">
-                  <input
-                    type="checkbox"
-                    checked={scheduleEnabled}
-                    aria-label="Schedule this post"
-                    onChange={(e) => {
-                      const enabled = e.target.checked;
-                      setScheduleEnabled(enabled);
-                      if (enabled && !scheduledAt) setScheduledAt(defaultScheduledTime());
-                      if (!enabled) setScheduledAt("");
-                      setScheduleError("");
-                    }}
-                  />
-                </label>
-              </div>
-              {scheduleEnabled && (
-                <div className="schedule-fields">
-                  <label>
-                    Publication date and time
-                    <input
-                      aria-label="Publication date and time"
-                      type="datetime-local"
-                      min={localDateTime(new Date())}
-                      value={scheduledAt}
-                      onChange={(e) => {
-                        setScheduledAt(e.target.value);
-                        setScheduleAttempt(null);
-                        setScheduleError("");
-                      }}
-                      required
-                    />
-                  </label>
-                  <small className="schedule-zone">
-                    Times use your local timezone ·{" "}
-                    {Intl.DateTimeFormat().resolvedOptions().timeZone}
-                  </small>
-                  {scheduleError && (
-                    <p className="error" role="alert">
-                      {scheduleError}
-                    </p>
-                  )}
-                </div>
-              )}
-            </section>
-          )}
           {!connected && (
             <p className="composer-offline">
               You're offline. You can post again once you're reconnected.
@@ -375,15 +282,7 @@ export function Composer({
               </button>
             )}
             <button type="submit" disabled={sending || !connected || !text.trim()}>
-              {sending
-                ? scheduleEnabled
-                  ? "Scheduling…"
-                  : "Posting…"
-                : reply
-                  ? "Send reply"
-                  : scheduleEnabled
-                    ? "Schedule post"
-                    : "Post"}
+              {sending ? "Posting…" : reply ? "Send reply" : "Post"}
             </button>
           </div>
         </form>

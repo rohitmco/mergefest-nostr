@@ -242,56 +242,6 @@ button.tab.active {
   margin: 0 auto 0 0;
 }
 
-.schedule-picker {
-  margin-top: 12px;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg);
-}
-
-.schedule-picker-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.schedule-picker-heading strong,
-.schedule-picker-heading small {
-  display: block;
-}
-
-.schedule-picker-heading small,
-.schedule-zone {
-  color: var(--muted);
-  font-size: 0.85rem;
-}
-
-.schedule-toggle {
-  display: inline-flex;
-  align-items: center;
-}
-
-.schedule-fields {
-  display: grid;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.schedule-fields label {
-  display: grid;
-  gap: 4px;
-}
-
-.schedule-fields input {
-  width: 100%;
-}
-
-.schedule-zone {
-  margin: 0;
-}
-
 .feed {
   background: var(--card);
   border: 1px solid var(--border);

@@ -1,30 +1,32 @@
 import { useState } from "react";
+import { Admin } from "./components/Admin";
 import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
-import { ScheduledPosts } from "./components/ScheduledPosts";
 import type { CalendarEvent } from "./lib/events";
-import { useHandles } from "./lib/handles";
+import { canHostEvents, useHandles, useRoles } from "./lib/handles";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
 import { RELAY_URL, useRelay } from "./lib/relay";
-import type { ScheduledPost } from "./lib/scheduled";
 
 export default function App() {
   const [secretKey, setSecretKey] = useState(loadSecretKey);
-  const [editingScheduled, setEditingScheduled] = useState<ScheduledPost | null>(null);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
-  const [scheduledPostsVersion, setScheduledPostsVersion] = useState(0);
+  const [roleVersion, setRoleVersion] = useState(0);
   const { relay, status, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles(relay);
+  const roles = useRoles(relay, roleVersion);
 
   const pubkey = secretKey ? publicKeyOf(secretKey) : null;
   const myHandle = pubkey ? handles.get(pubkey) : undefined;
+  const myRole = pubkey ? roles.get(pubkey) : undefined;
+  const allowEvents = canHostEvents(myRole);
 
   function rememberKey(key: Uint8Array) {
     saveSecretKey(key);
     setSecretKey(key);
     reload();
+    setRoleVersion((version) => version + 1);
   }
 
   function logOut() {
@@ -34,6 +36,7 @@ export default function App() {
     if (!sure) return;
     forgetSecretKey();
     setSecretKey(null);
+    setEditingEvent(null);
   }
 
   return (
@@ -56,21 +59,21 @@ export default function App() {
       <main>
         {error && <p className="error">{error}</p>}
         {secretKey ? (
-          relay && (
-            <Composer
-              key={editingScheduled?.id ?? editingEvent?.id ?? "new"}
-              relay={relay}
-              secretKey={secretKey}
-              connected={status === "connected"}
-              editingEvent={editingEvent}
-              onCancelEdit={() => setEditingEvent(null)}
-              editingScheduled={editingScheduled}
-              onScheduleSaved={() => {
-                setEditingScheduled(null);
-                setScheduledPostsVersion((version) => version + 1);
-              }}
-            />
-          )
+          <Admin key={pubkey} secretKey={secretKey} handles={handles}>
+            {relay && (
+              <>
+                <Composer
+                  key={editingEvent?.id ?? "new"}
+                  relay={relay}
+                  secretKey={secretKey}
+                  connected={status === "connected"}
+                  canCreateEvents={allowEvents}
+                  editingEvent={editingEvent}
+                  onCancelEdit={() => setEditingEvent(null)}
+                />
+              </>
+            )}
+          </Admin>
         ) : (
           <Join relay={relay} onReady={rememberKey} />
         )}
@@ -81,14 +84,8 @@ export default function App() {
             currentPubkey={pubkey}
             secretKey={secretKey}
             connected={status === "connected"}
+            canCreateEvents={allowEvents}
             onEditEvent={setEditingEvent}
-          />
-        )}
-        {secretKey && (
-          <ScheduledPosts
-            secretKey={secretKey}
-            onEdit={setEditingScheduled}
-            refreshVersion={scheduledPostsVersion}
           />
         )}
       </main>

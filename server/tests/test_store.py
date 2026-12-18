@@ -1,5 +1,7 @@
 import json
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -88,67 +90,41 @@ def test_existing_database_only_returns_current_events(tmp_path, new_key, kind):
     store.close()
 
 
-def test_schedule_storage_is_private_scoped_and_duplicate_safe(store, new_key):
-    first = sign_event(new_key(), 1, "private one", created_at=1000)
-    second = sign_event(new_key(), 1, "private two", created_at=1000)
-    assert store.schedule_event(first, 2000, 1000, 2)
-    assert not store.schedule_event(first, 2000, 1000, 2)
-    assert store.schedule_event(second, 2000, 1000, 2)
-    assert [row["id"] for row in store.scheduled_for_author(first["pubkey"])] == [first["id"]]
-    assert store.query([{}], 10) == []
+def _race_two(connections, operation):
+    barrier = threading.Barrier(len(connections))
+
+    def run(connection):
+        barrier.wait()
+        return operation(connection)
+
+    with ThreadPoolExecutor(max_workers=len(connections)) as pool:
+        return list(pool.map(run, connections))
 
 
-def test_schedule_pending_limit_is_atomic(store, new_key):
-    key = new_key()
-    first = sign_event(key, 1, "one", created_at=1000)
-    second = sign_event(key, 1, "two", created_at=1001)
-    assert store.schedule_event(first, 2000, 1000, 1)
-    with pytest.raises(ValueError, match="pending schedule limit"):
-        store.schedule_event(second, 2001, 1000, 1)
+def test_outbox_claim_recovery_reuses_identical_signed_payload(store, settings, member_key):
+    other = Store(settings.db_path)
+    event = sign_event(member_key, 1, "outbox retry")
+    store.add_event(event)
+    first = store.claim_notification(1000, lease_seconds=5)
+    try:
+        assert other.claim_notification(1004) is None
+        second = other.claim_notification(1005)
+        assert second["event_id"] == first["event_id"] == event["id"]
+        assert second["raw"] == first["raw"]
+        assert not store.acknowledge_notification(event["id"], first["claim_token"])
+        assert other.acknowledge_notification(event["id"], second["claim_token"])
+    finally:
+        other.close()
 
 
-def test_schedule_replacement_is_atomic_at_pending_limit(store, new_key):
-    key = new_key()
-    old = sign_event(key, 1, "old", created_at=1000)
-    replacement = sign_event(key, 1, "replacement", created_at=1001)
-    assert store.schedule_event(old, 2000, 1000, 1)
-    assert store.schedule_event(replacement, 3000, 1001, 1, supersedes=old["id"])
-    rows = store.scheduled_for_author(old["pubkey"])
-    assert [(row["id"], row["status"]) for row in rows] == [
-        (old["id"], "cancelled"),
-        (replacement["id"], "pending"),
-    ]
-
-
-def test_schedule_cancel_wins_before_claim_and_cannot_cancel_after_claim(store, new_key):
-    event = sign_event(new_key(), 1, "cancel me", created_at=1000)
-    store.schedule_event(event, 2000, 1000, 2)
-    assert store.cancel_schedule(event["id"], event["pubkey"], 1999) == "cancelled"
-    assert store.claim_due_schedule(2000) is None
-    assert store.cancel_schedule(event["id"], event["pubkey"], 2000) == "cancelled"
-
-    other = sign_event(new_key(), 1, "claim me", created_at=1000)
-    store.schedule_event(other, 2000, 1000, 2)
-    assert store.claim_due_schedule(1999) is None
-    claimed = store.claim_due_schedule(2000)
-    assert claimed["id"] == other["id"]
-    assert store.cancel_schedule(other["id"], other["pubkey"], 2000) == "publishing"
-
-
-def test_schedule_author_scoping_and_finish_publication_are_idempotent(store, new_key):
-    key = new_key()
-    event = sign_event(key, 1, "publish me", created_at=1000)
-    previous = sign_event(key, 1, "previous", created_at=900)
-    store.schedule_event(previous, 1900, 900, 2)
-    store.schedule_event(event, 2000, 1000, 2, supersedes=previous["id"])
-    assert store.scheduled_for_author("f" * 64) == []
-    rows = store.scheduled_for_author(event["pubkey"])
-    assert rows[1]["supersedes"] == previous["id"]
-    claim = store.claim_due_schedule(2000)
-    assert claim["id"] == event["id"]
-    store.finish_schedule(event["id"], "published", 2001, claim["claim_token"])
-    store.finish_schedule(event["id"], "published", 2002, claim["claim_token"])
-    assert store.has_event(event["id"])
-    assert len(store.query([{"ids": [event["id"]]}], 10)) == 1
-    final = {row["id"]: row for row in store.scheduled_for_author(event["pubkey"])}
-    assert final[event["id"]]["status"] == "published"
+def test_concurrent_checkpoint_creation_uses_one_consistent_snapshot(store, settings):
+    other = Store(settings.db_path)
+    seed = "11" * 32
+    try:
+        heads = _race_two((store, other), lambda connection: connection.save_tree_head(seed))
+        assert len({(head["tree_size"], head["root_hash"]) for head in heads}) == 1
+        rows = store.db.execute("SELECT tree_size,root_hash FROM signed_tree_heads").fetchall()
+        assert len(rows) == 1
+        assert (rows[0][0], rows[0][1]) == (heads[0]["tree_size"], heads[0]["root_hash"])
+    finally:
+        other.close()
