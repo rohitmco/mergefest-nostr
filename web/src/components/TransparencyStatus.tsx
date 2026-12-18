@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Event } from "nostr-tools";
+import { verifyEvent, type Event } from "nostr-tools";
 import { RELAY_URL } from "../lib/relay";
 
 type Proof = {
@@ -14,9 +14,7 @@ type Proof = {
     tree_size: number;
     root_hash: string;
     timestamp: number;
-    key_id: string;
-    signature: string;
-    public_key: string;
+    event: Event;
   };
   timestamp_discrepancy?: boolean;
   index?: number;
@@ -76,10 +74,7 @@ async function verify(proof: Proof, event?: Event): Promise<boolean> {
     !Number.isSafeInteger(proof.tree_size) ||
     !Number.isSafeInteger(proof.checkpoint.timestamp) ||
     proof.checkpoint.root_hash !== proof.root ||
-    !/^[0-9a-f]{64}$/i.test(proof.root) ||
-    !/^[0-9a-f]{64}$/i.test(proof.checkpoint.public_key) ||
-    !/^[0-9a-f]{128}$/i.test(proof.checkpoint.signature) ||
-    !/^[0-9a-f]{64}$/i.test(proof.checkpoint.key_id)
+    !/^[0-9a-f]{64}$/i.test(proof.root)
   )
     return false;
   if (event.id !== proof.entry.event_id) return false;
@@ -121,32 +116,32 @@ async function verify(proof: Proof, event?: Event): Promise<boolean> {
     proof.checkpoint.root_hash !== proof.root
   )
     return false;
-  const publicKey = fromHex(proof.checkpoint.public_key);
-  const keyId = Array.from(await sha256(publicKey), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-  if (keyId !== proof.checkpoint.key_id.toLowerCase()) return false;
-  const payload = new TextEncoder().encode(
-    stable({
-      version: 1,
-      tree_size: proof.checkpoint.tree_size,
-      root_hash: proof.checkpoint.root_hash,
-      timestamp: proof.checkpoint.timestamp,
-    }),
-  );
-  const key = await crypto.subtle.importKey(
-    "raw",
-    publicKey as BufferSource,
-    { name: "Ed25519" },
-    false,
-    ["verify"],
-  );
-  return crypto.subtle.verify(
-    "Ed25519",
-    key,
-    fromHex(proof.checkpoint.signature) as BufferSource,
-    payload as BufferSource,
-  );
+  const headEvent = proof.checkpoint.event;
+  if (
+    headEvent.kind !== 30078 ||
+    headEvent.created_at !== proof.checkpoint.timestamp ||
+    headEvent.tags.length !== 2 ||
+    headEvent.tags[0]?.[0] !== "d" ||
+    headEvent.tags[0]?.[1] !==
+      `chaupal-transparency-head:${proof.checkpoint.tree_size}:${proof.checkpoint.root_hash}` ||
+    headEvent.tags[1]?.[0] !== "t" ||
+    headEvent.tags[1]?.[1] !== "chaupal-transparency-head" ||
+    !verifyEvent(headEvent)
+  )
+    return false;
+  try {
+    return (
+      stable(JSON.parse(headEvent.content)) ===
+      stable({
+        version: 1,
+        tree_size: proof.checkpoint.tree_size,
+        root_hash: proof.checkpoint.root_hash,
+        timestamp: proof.checkpoint.timestamp,
+      })
+    );
+  } catch {
+    return false;
+  }
 }
 
 function apiBase() {

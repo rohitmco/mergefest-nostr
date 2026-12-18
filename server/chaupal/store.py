@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS transparency_state (key TEXT PRIMARY KEY, value TEXT 
 CREATE TABLE IF NOT EXISTS signed_tree_heads (
     tree_size INTEGER NOT NULL, root_hash TEXT NOT NULL, timestamp INTEGER NOT NULL,
     key_id TEXT NOT NULL, signature TEXT NOT NULL, public_key TEXT NOT NULL,
+    signature_scheme TEXT NOT NULL DEFAULT 'nostr',
     PRIMARY KEY(tree_size, root_hash, key_id, timestamp)
 );
 CREATE TABLE IF NOT EXISTS deleted_events (
@@ -70,10 +71,6 @@ CREATE TABLE IF NOT EXISTS deleted_events (
 CREATE TABLE IF NOT EXISTS pending_deletions (
     event_id TEXT NOT NULL, deletion_event_id TEXT NOT NULL, author_pubkey TEXT NOT NULL,
     PRIMARY KEY(event_id,deletion_event_id)
-);
-CREATE TABLE IF NOT EXISTS signing_key_transitions (
-    old_key_id TEXT PRIMARY KEY, new_key_id TEXT NOT NULL, new_public_key TEXT NOT NULL,
-    timestamp INTEGER NOT NULL, signature TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS legacy_events (event_id TEXT PRIMARY KEY);
 """
@@ -118,6 +115,15 @@ class Store:
                     "ALTER TABLE signed_tree_heads ADD COLUMN public_key TEXT NOT NULL DEFAULT ''"
                 )
             self._upgrade_tree_head_keys()
+            head_columns = {
+                r["name"] for r in self.db.execute("PRAGMA table_info(signed_tree_heads)")
+            }
+            if "signature_scheme" not in head_columns:
+                # Preserve pre-Nostr checkpoints, but do not treat their signatures as current.
+                self.db.execute(
+                    "ALTER TABLE signed_tree_heads ADD COLUMN signature_scheme "
+                    "TEXT NOT NULL DEFAULT 'legacy-ed25519'"
+                )
             with self.db:
                 activated = self.db.execute(
                     "INSERT OR IGNORE INTO transparency_state(key,value) VALUES('activated_at',?)",
@@ -179,11 +185,12 @@ class Store:
                 "CREATE TABLE signed_tree_heads ("
                 "tree_size INTEGER NOT NULL, root_hash TEXT NOT NULL, "
                 "timestamp INTEGER NOT NULL, key_id TEXT NOT NULL, signature TEXT NOT NULL, "
-                "public_key TEXT NOT NULL, PRIMARY KEY(tree_size,root_hash,key_id,timestamp))"
+                "public_key TEXT NOT NULL,signature_scheme TEXT NOT NULL DEFAULT 'legacy-ed25519', "
+                "PRIMARY KEY(tree_size,root_hash,key_id,timestamp))"
             )
             self.db.execute(
                 "INSERT INTO signed_tree_heads "
-                "SELECT tree_size,root_hash,timestamp,key_id,signature,public_key "
+                "SELECT tree_size,root_hash,timestamp,key_id,signature,public_key,'legacy-ed25519' "
                 "FROM signed_tree_heads_old"
             )
             self.db.execute("DROP TABLE signed_tree_heads_old")
@@ -270,7 +277,8 @@ class Store:
         if index is None:
             return None
         heads = self.db.execute(
-            "SELECT * FROM signed_tree_heads WHERE tree_size<=? ORDER BY tree_size DESC LIMIT 1",
+            "SELECT * FROM signed_tree_heads WHERE signature_scheme='nostr' AND tree_size<=? "
+            "ORDER BY tree_size DESC,timestamp DESC,rowid DESC LIMIT 1",
             (len(rows),),
         ).fetchone()
         if not heads or index >= heads["tree_size"]:
@@ -295,6 +303,8 @@ class Store:
                 return {"status": "invalid", "first_seen_at": current_entry["first_seen_at"]}
         if heads["root_hash"] != tree.root:
             return {"status": "inconsistent"}
+        from .transparency import stored_tree_head
+
         return {
             "status": "included",
             "entry": json.loads(rows[index]["entry_json"]),
@@ -302,7 +312,7 @@ class Store:
             "tree_size": tree.size,
             "root": tree.root,
             "proof": tree.inclusion_proof(index),
-            "checkpoint": dict(heads),
+            "checkpoint": stored_tree_head(dict(heads)),
         }
 
     def transparency_audit(self) -> list[str]:
@@ -379,12 +389,16 @@ class Store:
         ]
         if indices != list(range(len(indices))):
             problems.append("LOG_REORDERED_OR_MISSING_ENTRY")
-        from .transparency import verify_key_transition, verify_tree_head
+        from .transparency import stored_tree_head, verify_tree_head
 
         previous = None
-        for head in self.db.execute("SELECT * FROM signed_tree_heads ORDER BY tree_size,timestamp"):
+        for head in self.db.execute(
+            "SELECT * FROM signed_tree_heads WHERE signature_scheme='nostr' "
+            "ORDER BY tree_size,timestamp"
+        ):
             data = dict(head)
-            if not data.get("public_key") or not verify_tree_head(data):
+            checkpoint = stored_tree_head(data)
+            if not verify_tree_head(checkpoint):
                 problems.append(f"INVALID_CHECKPOINT size={head['tree_size']}")
             prefix = MerkleTree(
                 r["entry_json"]
@@ -405,73 +419,53 @@ class Store:
                         f"INCONSISTENT_CHECKPOINTS {previous['tree_size']}->{head['tree_size']}"
                     )
             previous = data
-        heads_by_key = {
-            head["key_id"]: head["public_key"]
-            for head in self.db.execute("SELECT key_id,public_key FROM signed_tree_heads")
-        }
-        for transition in self.db.execute("SELECT * FROM signing_key_transitions"):
-            item = dict(transition)
-            old_public = heads_by_key.get(item["old_key_id"])
-            if (
-                not old_public
-                or item["new_key_id"] not in heads_by_key
-                or not verify_key_transition(item, old_public)
-            ):
-                problems.append(
-                    f"INVALID_KEY_TRANSITION {item['old_key_id']}->{item['new_key_id']}"
-                )
         return problems
 
-    def save_tree_head(
-        self, signing_key_hex: str, previous_signing_key_hex: str | None = None
-    ) -> dict:
-        from .transparency import sign_key_transition, sign_tree_head
+    def save_tree_head(self, signing_key_hex: str) -> dict:
+        from .transparency import sign_tree_head
 
-        tree = self.transparency_tree()
-        head = sign_tree_head(tree.size, tree.root, int(time.time()), signing_key_hex)
         with self.db:
+            # Serialize snapshot, signing, and insertion across processes.
+            self.db.execute("BEGIN IMMEDIATE")
+            tree = self.transparency_tree()
+            head = sign_tree_head(tree.size, tree.root, int(time.time()), signing_key_hex)
             previous = self.latest_tree_head()
-            if previous and previous["key_id"] != head["key_id"]:
-                if not previous_signing_key_hex:
-                    raise ValueError(
-                        "key rotation requires CHAUPAL_TRANSPARENCY_PREVIOUS_SIGNING_KEY"
-                    )
-                transition = sign_key_transition(
-                    previous_signing_key_hex, head["public_key"], head["timestamp"]
-                )
-                if transition["old_key_id"] != previous["key_id"]:
-                    raise ValueError("previous key does not match the latest signed tree head")
-                self.db.execute(
-                    "INSERT INTO signing_key_transitions "
-                    "(old_key_id,new_key_id,new_public_key,timestamp,signature) VALUES(?,?,?,?,?)",
-                    (
-                        transition["old_key_id"],
-                        transition["new_key_id"],
-                        transition["new_public_key"],
-                        transition["timestamp"],
-                        transition["signature"],
-                    ),
-                )
+            if (
+                previous
+                and previous["tree_size"] == head["tree_size"]
+                and previous["root_hash"] == head["root_hash"]
+                and previous["event"]["pubkey"] == head["event"]["pubkey"]
+            ):
+                return previous
             self.db.execute(
                 "INSERT OR IGNORE INTO signed_tree_heads "
-                "(tree_size,root_hash,timestamp,key_id,signature,public_key) VALUES(?,?,?,?,?,?)",
+                "(tree_size,root_hash,timestamp,key_id,signature,public_key,signature_scheme) "
+                "VALUES(?,?,?,?,?,?,?)",
                 (
                     head["tree_size"],
                     head["root_hash"],
                     head["timestamp"],
-                    head["key_id"],
-                    head["signature"],
-                    head["public_key"],
+                    head["event"]["pubkey"],
+                    head["event"]["sig"],
+                    head["event"]["pubkey"],
+                    "nostr",
                 ),
             )
+            if not self.add_event(head["event"]):
+                raise RuntimeError("could not persist signed tree-head Nostr event")
         return head
 
     def latest_tree_head(self) -> dict | None:
         row = self.db.execute(
             "SELECT * FROM signed_tree_heads "
+            "WHERE signature_scheme='nostr' "
             "ORDER BY tree_size DESC,timestamp DESC,rowid DESC LIMIT 1"
         ).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        from .transparency import stored_tree_head
+
+        return stored_tree_head(dict(row))
 
     def has_event(self, event_id: str) -> bool:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()

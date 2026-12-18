@@ -8,7 +8,6 @@ Run it with:
 import asyncio
 import json
 import os
-import subprocess
 import time
 from contextlib import asynccontextmanager
 
@@ -83,18 +82,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/transparency/head")
     async def transparency_head():
         return store.latest_tree_head() or {"status": "awaiting"}
-
-    @app.get("/api/transparency/keys")
-    async def transparency_keys():
-        return {
-            "transitions": [
-                dict(row)
-                for row in store.db.execute(
-                    "SELECT old_key_id,new_key_id,new_public_key,timestamp,signature "
-                    "FROM signing_key_transitions ORDER BY timestamp"
-                )
-            ]
-        }
 
     @app.get("/api/transparency/{event_id}")
     async def transparency_proof(event_id: str):
@@ -318,7 +305,7 @@ async def checkpoint_loop(store: Store, settings: Settings, stop: asyncio.Event)
         if count and (due_by_size or due_by_time):
             try:
                 store.save_tree_head(seed)
-            except (ValueError, ImportError, OSError, subprocess.SubprocessError):
+            except (ValueError, ImportError, OSError):
                 # Keep serving posts if deployment secret/dependency configuration is wrong.
                 continue
 
@@ -329,7 +316,7 @@ def relay_info(settings: Settings) -> dict:
         "description": settings.description,
         "software": "https://github.com/IMGIITRoorkee/mergefest-nostr",
         "version": __version__,
-        "supported_nips": [1, 5, 9, 11, 52, 98],
+        "supported_nips": [1, 5, 9, 11, 52, 78, 98],
         "limitation": {
             "max_message_length": settings.max_message_bytes,
             "max_limit": settings.max_limit,

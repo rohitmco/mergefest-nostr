@@ -1,6 +1,23 @@
 import { cleanup, render, screen } from "@testing-library/react";
+import { finalizeEvent } from "nostr-tools";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TransparencyStatus } from "../src/components/TransparencyStatus";
+
+function treeHeadEvent(root: string) {
+  const timestamp = 1_700_000_002;
+  return finalizeEvent(
+    {
+      kind: 30078,
+      created_at: timestamp,
+      tags: [
+        ["d", `chaupal-transparency-head:1:${root}`],
+        ["t", "chaupal-transparency-head"],
+      ],
+      content: JSON.stringify({ version: 1, tree_size: 1, root_hash: root, timestamp }),
+    },
+    new Uint8Array(32).fill(1),
+  );
+}
 
 describe("transparency status", () => {
   afterEach(() => {
@@ -40,6 +57,7 @@ describe("transparency status", () => {
 
   it("shows inclusion only after the browser accepts the proof and checkpoint", async () => {
     const root = "aa".repeat(32);
+    const headEvent = treeHeadEvent(root);
     vi.stubGlobal("crypto", {
       subtle: {
         digest: vi.fn().mockResolvedValue(new Uint8Array(32).fill(0xaa).buffer),
@@ -66,9 +84,7 @@ describe("transparency status", () => {
             tree_size: 1,
             root_hash: root,
             timestamp: 1_700_000_002,
-            key_id: "aa".repeat(32),
-            public_key: "11".repeat(32),
-            signature: "22".repeat(64),
+            event: headEvent,
           },
         }),
       }),
@@ -92,8 +108,9 @@ describe("transparency status", () => {
     expect(screen.getByText(/Signed checkpoint:/)).toBeInTheDocument();
   });
 
-  it("rejects a checkpoint key id that does not fingerprint its public key", async () => {
+  it("rejects an invalidly signed Nostr checkpoint event", async () => {
     const root = "aa".repeat(32);
+    const headEvent = treeHeadEvent(root);
     vi.stubGlobal("crypto", {
       subtle: {
         digest: vi.fn().mockResolvedValue(new Uint8Array(32).fill(0xaa).buffer),
@@ -120,9 +137,7 @@ describe("transparency status", () => {
             tree_size: 1,
             root_hash: root,
             timestamp: 1_700_000_002,
-            key_id: "bb".repeat(32),
-            public_key: "11".repeat(32),
-            signature: "22".repeat(64),
+            event: { ...headEvent, sig: "22".repeat(64) },
           },
         }),
       }),

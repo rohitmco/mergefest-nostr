@@ -3,7 +3,7 @@ import json
 import secrets
 import sqlite3
 
-from chaupal.events import sign_event
+from chaupal.events import check_event, sign_event
 from chaupal.store import Store
 from chaupal.transparency import MerkleTree, leaf_hash, node_hash, sign_tree_head, verify_tree_head
 
@@ -177,18 +177,15 @@ def test_signed_tree_head_verification_detects_tampering():
     for changed in (
         {**head, "tree_size": 9},
         {**head, "root_hash": secrets.token_hex(32)},
-        {**head, "signature": "00" * 64},
+        {**head, "event": {**head["event"], "sig": "00" * 64}},
     ):
         assert not verify_tree_head(changed)
 
 
 def test_audit_detects_corrupted_persisted_checkpoint(tmp_path):
     store = Store(str(tmp_path / "bad-head.db"))
-    head = store.save_tree_head(secrets.token_hex(32))
-    store.db.execute(
-        "UPDATE signed_tree_heads SET signature=? WHERE key_id=?",
-        ("00" * 64, head["key_id"]),
-    )
+    store.save_tree_head(secrets.token_hex(32))
+    store.db.execute("UPDATE signed_tree_heads SET signature=?", ("00" * 64,))
     store.db.commit()
     assert any("INVALID_CHECKPOINT" in issue for issue in store.transparency_audit())
     store.close()
@@ -209,19 +206,17 @@ def test_store_recovers_persisted_log_after_restart(tmp_path):
     reopened.close()
 
 
-def test_signing_key_rotation_requires_and_records_old_key_transition(tmp_path):
-    store = Store(str(tmp_path / "rotation.db"))
-    old_seed, new_seed = secrets.token_hex(32), secrets.token_hex(32)
-    store.save_tree_head(old_seed)
-    try:
-        store.save_tree_head(new_seed)
-        raise AssertionError("rotation without old-key proof must fail")
-    except ValueError as error:
-        assert "PREVIOUS_SIGNING_KEY" in str(error)
-    store.save_tree_head(new_seed, old_seed)
-    transition = store.db.execute("SELECT * FROM signing_key_transitions").fetchone()
-    assert transition is not None
-    assert store.latest_tree_head()["key_id"] == transition["new_key_id"]
+def test_signed_tree_head_is_persisted_as_a_queryable_nostr_event(tmp_path):
+    store = Store(str(tmp_path / "nostr-head.db"))
+    head = store.save_tree_head(secrets.token_hex(32))
+    event = head["event"]
+    assert event["kind"] == 30078
+    assert check_event(event) is None
+    assert store.has_event(event["id"])
+    queued = store.db.execute("SELECT raw FROM event_outbox WHERE event_id=?", (event["id"],))
+    assert json.loads(queued.fetchone()["raw"]) == event
+    assert store.query([{"kinds": [30078], "#t": ["chaupal-transparency-head"]}], 10) == [event]
+    assert store.latest_tree_head() == head
     assert store.transparency_audit() == []
     store.close()
 

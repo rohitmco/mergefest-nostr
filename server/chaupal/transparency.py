@@ -5,12 +5,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 
+from .events import check_event, event_id, sign_event
+
 SCHEMA_VERSION = 1
+TREE_HEAD_KIND = 30078
+TREE_HEAD_TAG = "chaupal-transparency-head"
 
 
 def canonical_entry(index: int, event: dict, first_seen_at: int) -> dict:
@@ -56,173 +58,74 @@ def node_hash(left: bytes, right: bytes) -> bytes:
 
 
 def sign_tree_head(size: int, root: str, timestamp: int, private_key_hex: str) -> dict:
-    """Sign a stable tree-head message with a dedicated Ed25519 seed."""
-    seed = bytes.fromhex(private_key_hex)
-    if len(seed) != 32:
-        raise ValueError("transparency signing key must be a 32-byte Ed25519 seed")
-    payload = json.dumps(
+    """Create a NIP-78 event carrying an append-only tree head."""
+    content = json.dumps(
         {"version": 1, "tree_size": size, "root_hash": root, "timestamp": timestamp},
         sort_keys=True,
         separators=(",", ":"),
-    ).encode()
-    public, signature = sign_message(seed, payload)
+    )
+    tag_id = f"{TREE_HEAD_TAG}:{size}:{root}"
+    event = sign_event(
+        private_key_hex,
+        TREE_HEAD_KIND,
+        content,
+        [["d", tag_id], ["t", TREE_HEAD_TAG]],
+        timestamp,
+    )
     return {
-        "version": 1,
         "tree_size": size,
         "root_hash": root,
         "timestamp": timestamp,
-        "key_id": hashlib.sha256(public).hexdigest(),
-        "public_key": public.hex(),
-        "signature": signature.hex(),
+        "event": event,
     }
 
 
 def verify_tree_head(head: dict) -> bool:
     try:
-        public = bytes.fromhex(head["public_key"])
-        if hashlib.sha256(public).hexdigest() != head["key_id"]:
+        event = head["event"]
+        if check_event(event, max_future_seconds=10**12):
             return False
-        payload = json.dumps(
-            {
-                "version": head.get("version", 1),
+        content = json.loads(event["content"])
+        return (
+            event["kind"] == TREE_HEAD_KIND
+            and event["created_at"] == head["timestamp"]
+            and content
+            == {
+                "version": 1,
                 "tree_size": head["tree_size"],
                 "root_hash": head["root_hash"],
                 "timestamp": head["timestamp"],
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode()
-        return verify_message(public, bytes.fromhex(head["signature"]), payload)
-    except Exception:
-        return False
-
-
-def sign_message(seed: bytes, payload: bytes) -> tuple[bytes, bytes]:
-    if len(seed) != 32:
-        raise ValueError("transparency signing key must be a 32-byte Ed25519 seed")
-    try:
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-        key = Ed25519PrivateKey.from_private_bytes(seed)
-        public = key.public_key().public_bytes(
-            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+            }
+            and event["tags"]
+            == [
+                ["d", f"{TREE_HEAD_TAG}:{head['tree_size']}:{head['root_hash']}"],
+                ["t", TREE_HEAD_TAG],
+            ]
         )
-        return public, key.sign(payload)
-    except ImportError:
-        return _openssl_sign(seed, payload)
-
-
-def verify_message(public: bytes, signature: bytes, payload: bytes) -> bool:
-    try:
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-
-        Ed25519PublicKey.from_public_bytes(public).verify(signature, payload)
-        return True
-    except ImportError:
-        return _openssl_verify(public, signature, payload)
     except Exception:
         return False
 
 
-def sign_key_transition(old_seed_hex: str, new_public_hex: str, timestamp: int) -> dict:
-    old_public, _ = sign_message(bytes.fromhex(old_seed_hex), b"chaupal-key-id")
-    new_public = bytes.fromhex(new_public_hex)
-    transition = {
-        "version": 1,
-        "old_key_id": hashlib.sha256(old_public).hexdigest(),
-        "new_key_id": hashlib.sha256(new_public).hexdigest(),
-        "new_public_key": new_public.hex(),
-        "timestamp": timestamp,
+def stored_tree_head(row: dict) -> dict:
+    """Rebuild a Nostr tree-head event from its compact SQLite columns."""
+    size, root, timestamp = row["tree_size"], row["root_hash"], row["timestamp"]
+    content = json.dumps(
+        {"version": 1, "tree_size": size, "root_hash": root, "timestamp": timestamp},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    tags = [["d", f"{TREE_HEAD_TAG}:{size}:{root}"], ["t", TREE_HEAD_TAG]]
+    pubkey = row["key_id"]
+    event = {
+        "id": event_id(pubkey, timestamp, TREE_HEAD_KIND, tags, content),
+        "pubkey": pubkey,
+        "created_at": timestamp,
+        "kind": TREE_HEAD_KIND,
+        "tags": tags,
+        "content": content,
+        "sig": row["signature"],
     }
-    payload = json.dumps(transition, sort_keys=True, separators=(",", ":")).encode()
-    _, signature = sign_message(bytes.fromhex(old_seed_hex), payload)
-    return {**transition, "signature": signature.hex()}
-
-
-def verify_key_transition(transition: dict, old_public_hex: str) -> bool:
-    try:
-        old_public = bytes.fromhex(old_public_hex)
-        if hashlib.sha256(old_public).hexdigest() != transition["old_key_id"]:
-            return False
-        new_public = bytes.fromhex(transition["new_public_key"])
-        if hashlib.sha256(new_public).hexdigest() != transition["new_key_id"]:
-            return False
-        payload = {key: value for key, value in transition.items() if key != "signature"}
-        payload.setdefault("version", 1)
-        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-        return verify_message(old_public, bytes.fromhex(transition["signature"]), canonical)
-    except Exception:
-        return False
-
-
-def _openssl_sign(seed: bytes, payload: bytes) -> tuple[bytes, bytes]:
-    """Fallback for minimal hosts with OpenSSL but without the Python crypto wheel."""
-    private_der = bytes.fromhex("302e020100300506032b657004220420") + seed
-    with tempfile.TemporaryDirectory(prefix="chaupal-ed25519-") as folder:
-        key_path, payload_path = f"{folder}/key.der", f"{folder}/tree-head.bin"
-        with open(key_path, "wb") as stream:
-            stream.write(private_der)
-        with open(payload_path, "wb") as stream:
-            stream.write(payload)
-        public_der = subprocess.run(
-            ["openssl", "pkey", "-inform", "DER", "-in", key_path, "-pubout", "-outform", "DER"],
-            check=True,
-            capture_output=True,
-        ).stdout
-        public = public_der[-32:]
-        signature = subprocess.run(
-            [
-                "openssl",
-                "pkeyutl",
-                "-sign",
-                "-rawin",
-                "-inkey",
-                key_path,
-                "-keyform",
-                "DER",
-                "-in",
-                payload_path,
-            ],
-            check=True,
-            capture_output=True,
-        ).stdout
-        return public, signature
-
-
-def _openssl_verify(public: bytes, signature: bytes, payload: bytes) -> bool:
-    public_der = bytes.fromhex("302a300506032b6570032100") + public
-    with tempfile.TemporaryDirectory(prefix="chaupal-ed25519-") as folder:
-        key_path, sig_path, payload_path = (
-            f"{folder}/key.der",
-            f"{folder}/signature.bin",
-            f"{folder}/tree-head.bin",
-        )
-        with open(key_path, "wb") as stream:
-            stream.write(public_der)
-        with open(sig_path, "wb") as stream:
-            stream.write(signature)
-        with open(payload_path, "wb") as stream:
-            stream.write(payload)
-        result = subprocess.run(
-            [
-                "openssl",
-                "pkeyutl",
-                "-verify",
-                "-rawin",
-                "-pubin",
-                "-inkey",
-                key_path,
-                "-keyform",
-                "DER",
-                "-sigfile",
-                sig_path,
-                "-in",
-                payload_path,
-            ],
-            capture_output=True,
-        )
-        return result.returncode == 0
+    return {"tree_size": size, "root_hash": root, "timestamp": timestamp, "event": event}
 
 
 def _split(size: int) -> int:
@@ -434,12 +337,12 @@ def main(argv=None) -> int:
             seed = os.getenv("CHAUPAL_TRANSPARENCY_SIGNING_KEY")
             if not seed:
                 print(
-                    "ERROR set CHAUPAL_TRANSPARENCY_SIGNING_KEY to a 32-byte Ed25519 seed in hex",
+                    "ERROR set CHAUPAL_TRANSPARENCY_SIGNING_KEY to a 32-byte "
+                    "Nostr secret key in hex",
                     file=sys.stderr,
                 )
                 return 2
-            previous_seed = os.getenv("CHAUPAL_TRANSPARENCY_PREVIOUS_SIGNING_KEY")
-            head = store.save_tree_head(seed, previous_seed)
+            head = store.save_tree_head(seed)
             trusted_path.write_text(
                 json.dumps(head, sort_keys=True, indent=2) + "\n", encoding="utf-8"
             )
