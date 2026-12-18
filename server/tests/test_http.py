@@ -9,6 +9,7 @@ from threading import Event
 import pytest
 
 from chaupal.events import public_key, sign_event
+from chaupal.transparency import MerkleTree
 
 JOIN_URL = "http://testserver/api/join"
 
@@ -316,3 +317,26 @@ def test_transparency_endpoint_shows_first_seen_and_backdating_while_pending(
     assert response.json()["entry"]["created_at"] == post["created_at"]
     assert client.get("/api/transparency/head").json() == {"status": "awaiting"}
     assert client.get("/api/transparency/keys").json() == {"status": "missing"}
+
+
+def test_transparency_head_endpoint_returns_consistency_proof(client, store, new_key):
+    secret = new_key()
+    store.add_member(public_key(secret), "maths-dept", "department")
+    first = sign_event(secret, 1, "first head leaf")
+    assert store.add_event(first)
+    old_head = store.save_tree_head(new_key())
+    second = sign_event(secret, 1, "second head leaf")
+    assert store.add_event(second)
+    new_head = store.save_tree_head(new_key())
+
+    response = client.get(f"/api/transparency/head?from_size={old_head['tree_size']}")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["head"] == new_head
+    assert MerkleTree.verify_consistency(
+        old_head["tree_size"],
+        new_head["tree_size"],
+        old_head["root_hash"],
+        new_head["root_hash"],
+        body["consistency_proof"],
+    )

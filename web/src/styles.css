@@ -507,6 +507,16 @@ button.link.report {
   color: var(--muted, #64748b);
   font-size: 0.82rem;
 }
+.transparency-warning {
+  margin: 0.65rem 0 0;
+  padding: 0.55rem 0.7rem;
+  border-left: 3px solid #b42318;
+  border-radius: 0.25rem;
+  background: #fff1f0;
+  color: #8c1d18;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
 .transparency-status summary {
   cursor: pointer;
 }

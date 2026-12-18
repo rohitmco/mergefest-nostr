@@ -513,6 +513,26 @@ class Store:
 
         return stored_tree_head(dict(row))
 
+    def tree_head_with_consistency_proof(self, old_size: int) -> dict | None:
+        """Return the latest signed head and proof from the caller's saved tree size."""
+        head = self.latest_tree_head()
+        if not head:
+            return None
+        if old_size < 0:
+            raise ValueError("old tree size must not be negative")
+        if old_size > head["tree_size"]:
+            proof = []
+        else:
+            prefix = MerkleTree(
+                row["entry_json"]
+                for row in self.db.execute(
+                    "SELECT entry_json FROM transparency_entries ORDER BY entry_index LIMIT ?",
+                    (head["tree_size"],),
+                )
+            )
+            proof = prefix.consistency_proof(old_size)
+        return {"head": head, "consistency_proof": proof}
+
     def has_event(self, event_id: str) -> bool:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
         return row is not None

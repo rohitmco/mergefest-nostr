@@ -1,19 +1,23 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { finalizeEvent } from "nostr-tools";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TransparencyStatus } from "../src/components/TransparencyStatus";
 
-function treeHeadEvent(root: string) {
-  const timestamp = 1_700_000_002;
+function treeHeadEvent(root: string, treeSize = 1, timestamp = 1_700_000_002) {
   return finalizeEvent(
     {
       kind: 30078,
       created_at: timestamp,
       tags: [
-        ["d", `chaupal-transparency-head:1:${root}`],
+        ["d", `chaupal-transparency-head:${treeSize}:${root}`],
         ["t", "chaupal-transparency-head"],
       ],
-      content: JSON.stringify({ version: 1, tree_size: 1, root_hash: root, timestamp }),
+      content: JSON.stringify({
+        version: 1,
+        tree_size: treeSize,
+        root_hash: root,
+        timestamp,
+      }),
     },
     new Uint8Array(32).fill(1),
   );
@@ -23,6 +27,7 @@ describe("transparency status", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    localStorage.clear();
   });
 
   it.each([
@@ -168,5 +173,131 @@ describe("transparency status", () => {
       />,
     );
     expect(await screen.findByText("Log proof could not be verified")).toBeInTheDocument();
+  });
+
+  it("remembers its first checked tree head in local storage", async () => {
+    const root = "aa".repeat(32);
+    const head = treeHeadEvent(root);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) =>
+        Promise.resolve(
+          Response.json(
+            String(url).includes("/api/transparency/head")
+              ? {
+                  tree_size: 1,
+                  root_hash: root,
+                  timestamp: 1_700_000_002,
+                  event: head,
+                }
+              : { status: "missing" },
+          ),
+        ),
+      ),
+    );
+    render(<TransparencyStatus eventId="event-id" createdAt={1_700_000_000} />);
+    await waitFor(() => expect(localStorage.getItem("chaupal:transparency:last-tree-head")).not.toBeNull());
+    expect(JSON.parse(localStorage.getItem("chaupal:transparency:last-tree-head")!).root_hash).toBe(
+      root,
+    );
+  });
+
+  it("warns and keeps the saved head when the new checkpoint does not extend it", async () => {
+    const savedRoot = "aa".repeat(32);
+    const conflictingRoot = "bb".repeat(32);
+    const saved = {
+      tree_size: 1,
+      root_hash: savedRoot,
+      timestamp: 1_700_000_002,
+      event: treeHeadEvent(savedRoot),
+    };
+    localStorage.setItem("chaupal:transparency:last-tree-head", JSON.stringify(saved));
+    const current = {
+      tree_size: 2,
+      root_hash: conflictingRoot,
+      timestamp: 1_700_000_003,
+      event: finalizeEvent(
+        {
+          kind: 30078,
+          created_at: 1_700_000_003,
+          tags: [
+            ["d", `chaupal-transparency-head:2:${conflictingRoot}`],
+            ["t", "chaupal-transparency-head"],
+          ],
+          content: JSON.stringify({
+            version: 1,
+            tree_size: 2,
+            root_hash: conflictingRoot,
+            timestamp: 1_700_000_003,
+          }),
+        },
+        new Uint8Array(32).fill(2),
+      ),
+    };
+    vi.stubGlobal("crypto", {
+      subtle: {
+        digest: vi.fn().mockResolvedValue(new Uint8Array(32).fill(0xaa).buffer),
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) =>
+        Promise.resolve(
+          Response.json(
+            String(url).includes("/api/transparency/head")
+              ? { head: current, consistency_proof: [] }
+              : { status: "missing" },
+          ),
+        ),
+      ),
+    );
+    render(<TransparencyStatus eventId="event-id" createdAt={1_700_000_000} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The new tree head does not extend this browser's saved checkpoint. Possible split view.",
+    );
+    expect(JSON.parse(localStorage.getItem("chaupal:transparency:last-tree-head")!).root_hash).toBe(
+      savedRoot,
+    );
+  });
+
+  it("advances its saved head after verifying a valid consistency proof", async () => {
+    const root = "aa".repeat(32);
+    const saved = {
+      tree_size: 1,
+      root_hash: root,
+      timestamp: 1_700_000_002,
+      event: treeHeadEvent(root),
+    };
+    const newer = {
+      tree_size: 2,
+      root_hash: root,
+      timestamp: 1_700_000_003,
+      event: treeHeadEvent(root, 2, 1_700_000_003),
+    };
+    localStorage.setItem("chaupal:transparency:last-tree-head", JSON.stringify(saved));
+    vi.stubGlobal("crypto", {
+      subtle: {
+        digest: vi.fn().mockResolvedValue(new Uint8Array(32).fill(0xaa).buffer),
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string | URL) =>
+        Promise.resolve(
+          Response.json(
+            String(url).includes("/api/transparency/head")
+              ? { head: newer, consistency_proof: ["bb".repeat(32)] }
+              : { status: "missing" },
+          ),
+        ),
+      ),
+    );
+    render(<TransparencyStatus eventId="event-id" createdAt={1_700_000_000} />);
+    await waitFor(() => {
+      expect(
+        JSON.parse(localStorage.getItem("chaupal:transparency:last-tree-head")!).tree_size,
+      ).toBe(2);
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

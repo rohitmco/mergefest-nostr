@@ -80,7 +80,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"names": {m["handle"]: m["pubkey"] for m in members}}
 
     @app.get("/api/transparency/head")
-    async def transparency_head():
+    async def transparency_head(from_size: int | None = None):
+        if from_size is not None:
+            try:
+                return store.tree_head_with_consistency_proof(from_size) or {"status": "awaiting"}
+            except ValueError as error:
+                raise HTTPException(400, str(error)) from error
         return store.latest_tree_head() or {"status": "awaiting"}
 
     @app.get("/api/transparency/{event_id}")

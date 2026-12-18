@@ -18,7 +18,7 @@ Checkpoint creation serializes the tree snapshot, Schnorr signing, event persist
 
 ## API and CLI
 
-`GET /api/transparency/{event_id}` returns the entry, inclusion path, root and signed Nostr checkpoint event, or a legacy/pending/missing state. Browser code checks the inclusion path and checkpoint event signature. Inclusion means the relay committed to the event; it does not establish that the post is true. A timestamp warning appears when relay first-seen time exceeds author time by more than `CHAUPAL_TRANSPARENCY_BACKDATE_SECONDS` (default 300 seconds). This discrepancy is not proof of malicious backdating.
+`GET /api/transparency/{event_id}` returns the entry, inclusion path, root and signed Nostr checkpoint event, or a legacy/pending/missing state. The browser verifies the inclusion path and checkpoint event signature, saves its last checked head in localStorage, and requests a consistency proof from that tree size at `GET /api/transparency/head?from_size={size}`. If a newer signed head does not extend the saved one, or the relay reports a rollback or different root at the same size, the browser shows a visible split-view warning and keeps the previous head. The first head seen by a browser is its initial trust point; this check detects later changes to the view. Inclusion means the relay committed to this event; it does not establish that the post is true. A timestamp warning appears when relay first-seen time exceeds author time by more than `CHAUPAL_TRANSPARENCY_BACKDATE_SECONDS` (default 300 seconds). This discrepancy is not proof of malicious backdating.
 
 Run from `server/`:
 
