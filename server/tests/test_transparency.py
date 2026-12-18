@@ -152,7 +152,7 @@ def test_calendar_replacement_retains_both_commitments(tmp_path):
     store.close()
 
 
-def test_nip09_deletion_keeps_commitments(tmp_path):
+def test_nip09_deletion_event_is_logged_and_audited_without_deleting_target(tmp_path):
     store = Store(str(tmp_path / "delete.db"))
     secret = secrets.token_hex(32)
     _dept(store, secret)
@@ -160,10 +160,14 @@ def test_nip09_deletion_keeps_commitments(tmp_path):
     assert store.add_event(post)
     deletion = sign_event(secret, 5, "", [["e", post["id"]]])
     assert store.add_event(deletion)
-    assert not store.has_event(post["id"])
+    assert store.has_event(post["id"])
     assert not store.add_event(post)
     assert store.transparency_tree().size == 2
-    assert any("AUTHORIZED_NIP09_DELETION" in issue for issue in store.transparency_audit())
+    deletion_entry = store.db.execute(
+        "SELECT entry_json FROM transparency_entries WHERE event_id=?", (deletion["id"],)
+    ).fetchone()
+    assert json.loads(deletion_entry["entry_json"])["type"] == "deletion"
+    assert store.transparency_audit() == []
     store.close()
 
 
@@ -222,19 +226,15 @@ def test_signing_key_rotation_requires_and_records_old_key_transition(tmp_path):
     store.close()
 
 
-def test_deletion_request_prevents_later_acceptance_of_its_author_event(tmp_path):
+def test_nip09_deletion_event_is_logged_even_when_target_is_not_yet_stored(tmp_path):
     store = Store(str(tmp_path / "future-delete.db"))
     secret = secrets.token_hex(32)
     _dept(store, secret)
     post = sign_event(secret, 1, "published later")
     deletion = sign_event(secret, 5, "", [["e", post["id"]]])
     assert store.add_event(deletion)
-    assert not store.add_event(post)
-    assert not store.has_event(post["id"])
-    assert (
-        store.db.execute(
-            "SELECT deletion_event_id FROM deleted_events WHERE event_id=?", (post["id"],)
-        ).fetchone()[0]
-        == deletion["id"]
-    )
+    assert store.add_event(post)
+    assert store.has_event(post["id"])
+    assert store.transparency_tree().size == 2
+    assert store.transparency_audit() == []
     store.close()

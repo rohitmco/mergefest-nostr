@@ -204,23 +204,6 @@ class Store:
             return self._add_event_in_transaction(event)
 
     def _add_event_in_transaction(self, event: dict) -> bool:
-        pending = self.db.execute(
-            "SELECT deletion_event_id,author_pubkey FROM pending_deletions WHERE event_id=?",
-            (event["id"],),
-        ).fetchall()
-        if pending:
-            for request in pending:
-                if request["author_pubkey"] == event["pubkey"]:
-                    self.db.execute(
-                        "INSERT OR IGNORE INTO deleted_events "
-                        "(event_id,deletion_event_id,author_pubkey) VALUES(?,?,?)",
-                        (event["id"], request["deletion_event_id"], event["pubkey"]),
-                    )
-            self.db.execute("DELETE FROM pending_deletions WHERE event_id=?", (event["id"],))
-        if self.db.execute(
-            "SELECT 1 FROM deleted_events WHERE event_id=?", (event["id"],)
-        ).fetchone():
-            return False
         cursor = self.db.execute(
             """
                 INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, raw, replacement_key)
@@ -262,26 +245,6 @@ class Store:
                     "VALUES(?,?,?,?,?)",
                     (next_index, event["id"], entry_json, now, entry["event_commitment"]),
                 )
-            if event["kind"] == 5:
-                for tag in event.get("tags", []):
-                    if len(tag) >= 2 and tag[0] == "e":
-                        target = self.db.execute(
-                            "SELECT pubkey FROM events WHERE id=?", (tag[1],)
-                        ).fetchone()
-                        if target is None:
-                            self.db.execute(
-                                "INSERT OR IGNORE INTO pending_deletions "
-                                "(event_id,deletion_event_id,author_pubkey) VALUES(?,?,?)",
-                                (tag[1], event["id"], event["pubkey"]),
-                            )
-                        elif target["pubkey"] == event["pubkey"]:
-                            self.db.execute(
-                                "INSERT OR IGNORE INTO deleted_events "
-                                "(event_id,deletion_event_id,author_pubkey) VALUES(?,?,?)",
-                                (tag[1], event["id"], event["pubkey"]),
-                            )
-                            self.db.execute("DELETE FROM event_outbox WHERE event_id=?", (tag[1],))
-                            self.db.execute("DELETE FROM events WHERE id=?", (tag[1],))
         return cursor.rowcount == 1
 
     def transparency_tree(self) -> MerkleTree:
@@ -364,40 +327,31 @@ class Store:
                 "SELECT raw FROM events WHERE id=?", (row["event_id"],)
             ).fetchone()
             if not event_row:
-                deletion = self.db.execute(
-                    "SELECT 1 FROM deleted_events WHERE event_id=?", (row["event_id"],)
-                ).fetchone()
-                if deletion:
+                entry = json.loads(row["entry_json"])
+                superseded = False
+                if entry.get("kind") in (31922, 31923):
+                    old_entry = entry
+                    for current in self.db.execute(
+                        "SELECT raw FROM events WHERE pubkey=? AND kind=?",
+                        (old_entry["pubkey"], old_entry["kind"]),
+                    ):
+                        candidate = json.loads(current["raw"])
+                        new_d = next(
+                            (t[1] for t in candidate["tags"] if len(t) > 1 and t[0] == "d"),
+                            None,
+                        )
+                        if old_entry.get("d_tag") == (new_d or ""):
+                            superseded = True
+                if superseded:
                     problems.append(
-                        f"AUTHORIZED_NIP09_DELETION {row['event_id']} "
-                        "(database copy removed; historical commitment retained)"
+                        f"SUPERSEDED_CALENDAR_VERSION {row['event_id']} "
+                        "(historical commitment retained)"
                     )
                 else:
-                    entry = json.loads(row["entry_json"])
-                    superseded = False
-                    if entry.get("kind") in (31922, 31923):
-                        old_entry = entry
-                        for current in self.db.execute(
-                            "SELECT raw FROM events WHERE pubkey=? AND kind=?",
-                            (old_entry["pubkey"], old_entry["kind"]),
-                        ):
-                            candidate = json.loads(current["raw"])
-                            new_d = next(
-                                (t[1] for t in candidate["tags"] if len(t) > 1 and t[0] == "d"),
-                                None,
-                            )
-                            if old_entry.get("d_tag") == (new_d or ""):
-                                superseded = True
-                    if superseded:
-                        problems.append(
-                            f"SUPERSEDED_CALENDAR_VERSION {row['event_id']} "
-                            "(historical commitment retained)"
-                        )
-                    else:
-                        problems.append(
-                            f"MISSING_FROM_DATABASE {row['event_id']} "
-                            "(log commitment remains; unexplained removal)"
-                        )
+                    problems.append(
+                        f"MISSING_FROM_DATABASE {row['event_id']} "
+                        "(log commitment remains; unexplained removal)"
+                    )
             else:
                 digest = hashlib.sha256(
                     json.dumps(
