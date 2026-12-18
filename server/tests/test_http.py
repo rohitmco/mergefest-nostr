@@ -252,6 +252,19 @@ def test_admin_report_summary_and_visibility(client, store, settings, new_key, m
     store.add_event(profile)
     for target in ["unknown", profile["id"]]:
         assert request("POST", f"/api/admin/posts/{target}/hide").status_code == 404
+    logged_actions = [
+        json.loads(row["entry_json"])
+        for row in store.db.execute("SELECT entry_json FROM transparency_entries")
+        if json.loads(row["entry_json"]).get("type", "").startswith("moderation-")
+    ]
+    assert [entry["type"] for entry in logged_actions] == [
+        "moderation-hide",
+        "moderation-hide",
+        "moderation-unhide",
+        "moderation-unhide",
+    ]
+    assert all(entry["event_id"] == post["id"] for entry in logged_actions)
+    assert all(entry["pubkey"] == public_key(admin) for entry in logged_actions)
 
 
 def test_visibility_updates_only_reach_web_feeds(client, settings, store, member_key):

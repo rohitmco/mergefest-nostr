@@ -8,7 +8,7 @@ Accepted event insertion and its log entry use one SQLite transaction (`BEGIN IM
 
 ## Deletion, moderation, and event updates
 
-Accepted kind-5 events are retained and logged as deletion entries. Their referenced events remain in the database; handling deletion requests is covered separately by Todo issue #5. The audit verifies that each kind-5 event has a matching log entry and reports unexplained removal of logged events. Admin hide/unhide operations require a NIP-98 signature over the exact action URL and append a moderation control entry; they do not remove event rows or commitments. Hide reasons are restricted to `spam`, `harassment`, `privacy`, or `other`; unhide uses `restored`. The reason category, admin public key, target event ID, action, and timestamp are committed in the transparency entry. Free-form text is intentionally not accepted, to avoid publishing sensitive personal details. Calendar replacements remain separate log entries; the current event is shown in feeds and audits identify superseded versions.
+Accepted kind-5 events are retained and logged as deletion entries. Their referenced events remain in the database; handling deletion requests is covered separately by Todo issue #5. The audit verifies that each kind-5 event has a matching log entry and reports unexplained removal of logged events. Admin hide/unhide operations keep the existing API routes, require a NIP-98 signature over the exact action URL, and append a moderation control entry containing the admin public key, target event ID, and hide or restore action; they do not remove event rows or commitments. Calendar replacements remain separate log entries; the current event is shown in feeds and audits identify superseded versions.
 
 ## Signed tree heads
 
