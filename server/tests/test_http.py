@@ -315,4 +315,4 @@ def test_transparency_endpoint_shows_first_seen_and_backdating_while_pending(
     assert response.json()["entry"]["first_seen_at"] >= int(time.time()) - 3
     assert response.json()["entry"]["created_at"] == post["created_at"]
     assert client.get("/api/transparency/head").json() == {"status": "awaiting"}
-    assert client.get("/api/transparency/keys").status_code == 404
+    assert client.get("/api/transparency/keys").json() == {"status": "missing"}

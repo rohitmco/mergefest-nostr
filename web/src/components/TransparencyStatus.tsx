@@ -125,12 +125,21 @@ async function verify(proof: Proof, event?: Event): Promise<boolean> {
     headEvent.tags[0]?.[1] !==
       `chaupal-transparency-head:${proof.checkpoint.tree_size}:${proof.checkpoint.root_hash}` ||
     headEvent.tags[1]?.[0] !== "t" ||
-    headEvent.tags[1]?.[1] !== "chaupal-transparency-head" ||
-    !verifyEvent(headEvent)
+    headEvent.tags[1]?.[1] !== "chaupal-transparency-head"
   )
     return false;
+  const verifiableHeadEvent = {
+    id: headEvent.id,
+    pubkey: headEvent.pubkey,
+    created_at: headEvent.created_at,
+    kind: headEvent.kind,
+    tags: headEvent.tags,
+    content: headEvent.content,
+    sig: headEvent.sig,
+  };
   try {
     return (
+      verifyEvent(verifiableHeadEvent) &&
       stable(JSON.parse(headEvent.content)) ===
       stable({
         version: 1,

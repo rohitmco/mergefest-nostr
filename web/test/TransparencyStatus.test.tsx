@@ -111,6 +111,16 @@ describe("transparency status", () => {
   it("rejects an invalidly signed Nostr checkpoint event", async () => {
     const root = "aa".repeat(32);
     const headEvent = treeHeadEvent(root);
+    const invalidSignatureEvent = finalizeEvent(
+      {
+        kind: headEvent.kind,
+        created_at: headEvent.created_at,
+        tags: headEvent.tags,
+        content: headEvent.content + " ",
+      },
+      new Uint8Array(32).fill(1),
+    );
+    invalidSignatureEvent.sig = "22".repeat(64);
     vi.stubGlobal("crypto", {
       subtle: {
         digest: vi.fn().mockResolvedValue(new Uint8Array(32).fill(0xaa).buffer),
@@ -137,7 +147,7 @@ describe("transparency status", () => {
             tree_size: 1,
             root_hash: root,
             timestamp: 1_700_000_002,
-            event: { ...headEvent, sig: "22".repeat(64) },
+            event: invalidSignatureEvent,
           },
         }),
       }),

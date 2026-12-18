@@ -152,7 +152,7 @@ def test_calendar_replacement_retains_both_commitments(tmp_path):
     store.close()
 
 
-def test_nip09_deletion_event_is_logged_and_audited_without_deleting_target(tmp_path):
+def test_nip09_deletion_event_is_logged_and_audited(tmp_path):
     store = Store(str(tmp_path / "delete.db"))
     secret = secrets.token_hex(32)
     _dept(store, secret)
@@ -160,14 +160,14 @@ def test_nip09_deletion_event_is_logged_and_audited_without_deleting_target(tmp_
     assert store.add_event(post)
     deletion = sign_event(secret, 5, "", [["e", post["id"]]])
     assert store.add_event(deletion)
-    assert store.has_event(post["id"])
+    assert not store.has_event(post["id"])
     assert not store.add_event(post)
     assert store.transparency_tree().size == 2
     deletion_entry = store.db.execute(
         "SELECT entry_json FROM transparency_entries WHERE event_id=?", (deletion["id"],)
     ).fetchone()
     assert json.loads(deletion_entry["entry_json"])["type"] == "deletion"
-    assert store.transparency_audit() == []
+    assert any("AUTHORIZED_NIP09_DELETION" in issue for issue in store.transparency_audit())
     store.close()
 
 
@@ -221,15 +221,18 @@ def test_signed_tree_head_is_persisted_as_a_queryable_nostr_event(tmp_path):
     store.close()
 
 
-def test_nip09_deletion_event_is_logged_even_when_target_is_not_yet_stored(tmp_path):
+def test_nip09_deletion_request_blocks_later_target_acceptance(tmp_path):
     store = Store(str(tmp_path / "future-delete.db"))
     secret = secrets.token_hex(32)
     _dept(store, secret)
     post = sign_event(secret, 1, "published later")
     deletion = sign_event(secret, 5, "", [["e", post["id"]]])
     assert store.add_event(deletion)
-    assert store.add_event(post)
-    assert store.has_event(post["id"])
-    assert store.transparency_tree().size == 2
+    assert not store.add_event(post)
+    assert not store.has_event(post["id"])
+    assert store.db.execute(
+        "SELECT deletion_event_id FROM deleted_events WHERE event_id=?", (post["id"],)
+    ).fetchone()[0] == deletion["id"]
+    assert store.transparency_tree().size == 1
     assert store.transparency_audit() == []
     store.close()
