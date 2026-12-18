@@ -374,14 +374,16 @@ export function TransparencyStatus({
     return lineageWarning ? <p className="transparency-warning" role="alert">{lineageWarning}</p> : null;
   const label =
     proof.status === "legacy"
-      ? "Published before transparency logging began"
+      ? "Not in a signed log; published before logging began"
       : proof.status === "pending"
-        ? "Awaiting signed log checkpoint"
+        ? "Not in a signed log yet"
         : proof.status === "included"
-          ? "Included in relay's public log"
-          : proof.status === "inconsistent"
-            ? "Relay log history is inconsistent"
-            : "Log proof could not be verified";
+          ? `In the relay's public log since ${new Date(
+              (proof.entry?.first_seen_at ?? createdAt) * 1000,
+            )
+              .toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+              .toLowerCase()}`
+          : "The relay couldn't prove this post is in its log";
   return (
     <>
       {lineageWarning && (

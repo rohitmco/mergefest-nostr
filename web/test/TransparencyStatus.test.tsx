@@ -31,10 +31,10 @@ describe("transparency status", () => {
   });
 
   it.each([
-    ["pending", "Awaiting signed log checkpoint"],
-    ["invalid", "Log proof could not be verified"],
-    ["inconsistent", "Relay log history is inconsistent"],
-    ["legacy", "Published before transparency logging began"],
+    ["pending", "Not in a signed log yet"],
+    ["invalid", "The relay couldn't prove this post is in its log"],
+    ["inconsistent", "The relay couldn't prove this post is in its log"],
+    ["legacy", "Not in a signed log; published before logging began"],
   ])("renders the %s state explicitly", async (status, label) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: async () => ({ status }) }));
     render(<TransparencyStatus eventId="event-id" createdAt={1_700_000_000} />);
@@ -109,7 +109,12 @@ describe("transparency status", () => {
         }}
       />,
     );
-    expect(await screen.findByText("Included in relay's public log")).toBeInTheDocument();
+    const firstSeen = new Date(1_700_000_001_000)
+      .toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+      .toLowerCase();
+    expect(
+      await screen.findByText(`In the relay's public log since ${firstSeen}`),
+    ).toBeInTheDocument();
     expect(screen.getByText(/Signed checkpoint:/)).toBeInTheDocument();
   });
 
@@ -172,7 +177,9 @@ describe("transparency status", () => {
         }}
       />,
     );
-    expect(await screen.findByText("Log proof could not be verified")).toBeInTheDocument();
+    expect(
+      await screen.findByText("The relay couldn't prove this post is in its log"),
+    ).toBeInTheDocument();
   });
 
   it("remembers its first checked tree head in local storage", async () => {
